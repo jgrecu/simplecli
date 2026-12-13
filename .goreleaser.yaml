@@ -1,19 +1,11 @@
-# This is an example .goreleaser.yml file with some sensible defaults.
-# Make sure to check the documentation at https://goreleaser.com
-
-# The lines below are called `modelines`. See `:help modeline`
-# Feel free to remove those if you don't want/need to use them.
 # yaml-language-server: $schema=https://goreleaser.com/static/schema.json
-# vim: set ts=2 sw=2 tw=0 fo=cnqoj
+# Documentation: https://goreleaser.com
 
 version: 2
 
 before:
   hooks:
-    # You may remove this if you don't use go modules.
-    - go mod tidy
-    # you may remove this if you don't need go generate
-    - go generate ./...
+    - go mod verify
 
 builds:
   - env:
@@ -25,6 +17,12 @@ builds:
     goarch:
       - amd64
       - arm64
+    # Reproducible builds: strip local paths and pin file times to the commit.
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
   - formats: [tar.gz]
@@ -41,14 +39,49 @@ archives:
         formats: [zip]
 
 checksum:
-  name_template: 'checksums.txt'
+  name_template: "checksums.txt"
+
+# Keyless signing with cosign via GitHub Actions OIDC (needs id-token: write).
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args:
+      - "sign-blob"
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+
+docker_signs:
+  - cmd: cosign
+    args:
+      - "sign"
+      - "${artifact}@${digest}"
+      - "--yes"
+
+sboms:
+  - artifacts: archive
 
 changelog:
+  use: github
   sort: asc
   filters:
     exclude:
       - "^docs:"
       - "^test:"
+      - "^ci:"
+      - "^build:"
+      - "^chore:"
+      - "^Merge pull request"
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\(.+\))??!?:.+$'
+      order: 0
+    - title: Bug fixes
+      regexp: '^.*?fix(\(.+\))??!?:.+$'
+      order: 1
+    - title: Others
+      order: 999
 
 release:
   footer: >-
@@ -62,8 +95,8 @@ homebrew_casks:
     commit_author:
       name: goreleaserbot
       email: bot@goreleaser.com
-    commit_msg_template: "Brew formula update for {{ .ProjectName }} version {{ .Tag }}"
-    homepage: "https://github.com/jgrecu"
+    commit_msg_template: "Brew cask update for {{ .ProjectName }} version {{ .Tag }}"
+    homepage: "https://github.com/jgrecu/simplecli"
     description: "A simple CLI tool to test automated deployments"
     license: "MIT"
     repository:
@@ -71,48 +104,30 @@ homebrew_casks:
       name: homebrew-simplecli
     hooks:
       post:
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/simplecli"]
+        # The binaries are not notarized, so clear the quarantine bit on macOS.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/simplecli"]
           end
 
-dockers:
-- image_templates: [ "ghcr.io/jgrecu/{{ .ProjectName }}:{{ .Version }}-amd64" ]
-  dockerfile: Dockerfile
-  use: buildx
-  build_flag_templates:
-  - --platform=linux/amd64
-  - --label=org.opencontainers.image.title={{ .ProjectName }}
-  - --label=org.opencontainers.image.description={{ .ProjectName }}
-  - --label=org.opencontainers.image.url=https://github.com/jgrecu/{{ .ProjectName }}
-  - --label=org.opencontainers.image.source=https://github.com/jgrecu/{{ .ProjectName }}
-  - --label=org.opencontainers.image.version={{ .Version }}
-  - --label=org.opencontainers.image.created={{ time "2006-01-02T15:04:05Z07:00" }}
-  - --label=org.opencontainers.image.revision={{ .FullCommit }}
-  - --label=org.opencontainers.image.licenses=MIT
-- image_templates: [ "ghcr.io/jgrecu/{{ .ProjectName }}:{{ .Version }}-arm64v8" ]
-  goarch: arm64
-  dockerfile: Dockerfile
-  use: buildx
-  build_flag_templates:
-  - --platform=linux/arm64/v8
-  - --label=org.opencontainers.image.title={{ .ProjectName }}
-  - --label=org.opencontainers.image.description={{ .ProjectName }}
-  - --label=org.opencontainers.image.url=https://github.com/jgrecu/{{ .ProjectName }}
-  - --label=org.opencontainers.image.source=https://github.com/jgrecu/{{ .ProjectName }}
-  - --label=org.opencontainers.image.version={{ .Version }}
-  - --label=org.opencontainers.image.created={{ time "2006-01-02T15:04:05Z07:00" }}
-  - --label=org.opencontainers.image.revision={{ .FullCommit }}
-  - --label=org.opencontainers.image.licenses=MIT
-docker_manifests:
-- name_template: ghcr.io/jgrecu/{{ .ProjectName }}:{{ .Version }}
-  image_templates:
-  - ghcr.io/jgrecu/{{ .ProjectName }}:{{ .Version }}-amd64
-  - ghcr.io/jgrecu/{{ .ProjectName }}:{{ .Version }}-arm64v8
-- name_template: ghcr.io/jgrecu/{{ .ProjectName }}:latest
-  image_templates:
-  - ghcr.io/jgrecu/{{ .ProjectName }}:{{ .Version }}-amd64
-  - ghcr.io/jgrecu/{{ .ProjectName }}:{{ .Version }}-arm64v8
+dockers_v2:
+  - images:
+      - "ghcr.io/jgrecu/{{ .ProjectName }}"
+    tags:
+      - "{{ .Version }}"
+      - "latest"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      org.opencontainers.image.title: "{{ .ProjectName }}"
+      org.opencontainers.image.description: "A simple CLI tool to test automated deployments"
+      org.opencontainers.image.url: "https://github.com/jgrecu/{{ .ProjectName }}"
+      org.opencontainers.image.source: "https://github.com/jgrecu/{{ .ProjectName }}"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.created: "{{ .Date }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.licenses: MIT
 
 nfpms:
   - id: simplecli
@@ -123,12 +138,6 @@ nfpms:
       - archlinux
     homepage: "https://github.com/jgrecu/simplecli"
     maintainer: "Jeremy Grecu <jgrecu@gmail.com>"
-    description: >-
-      ---
-      Simple CLI app installer package.
+    description: "A simple CLI tool to test automated deployments"
     license: MIT
     bindir: /usr/bin
-
-sboms:
-  - artifacts: archive
-
